@@ -162,7 +162,7 @@ fun MessengerScreen(
     var messageText by remember { mutableStateOf("") }
     var editing by remember { mutableStateOf<NativeMessage?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
-    var showKeyDialog by remember { mutableStateOf(false) }
+    var showKeyDialog by remember { mutableStateOf(prefs.getString("keyword", "").isNullOrBlank()) }
     var searchOpen by remember { mutableStateOf(false) }
     var searchText by remember { mutableStateOf("") }
     var showEmojiPicker by remember { mutableStateOf(false) }
@@ -172,7 +172,6 @@ fun MessengerScreen(
     val listState = rememberLazyListState()
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val scope = rememberCoroutineScope()
-    val messengerApi = remember(sessionKey) { MessengerApi(sessionKey) }
 
     LaunchedEffect(selected?.id, selected?.type) {
         onConversationVisibilityChanged(selected != null)
@@ -359,17 +358,14 @@ fun MessengerScreen(
 
     suspend fun loadChats() {
         loaded = false
+        error = null
         runCatching {
-            chats = messengerApi.loadChats().map { chat ->
-                NativeChat(
-                    id = chat.id,
-                    type = 0,
-                    name = chat.name,
-                    avatar = chat.avatar,
-                    lastMessage = chat.lastMessage,
-                    online = false
-                )
+            val response = socketClient.sendRequest(mapOf("type" to "messenger", "action" to "load_chats"))
+            val status = string(response["status"]).lowercase()
+            if (status !in setOf("", "ok", "success", "200")) {
+                throw IOException(string(response["message"]).ifBlank { "Сервер не смог загрузить чаты" })
             }
+            chats = parseChats(response["chats"])
             loaded = true
         }.onFailure {
             loaded = true
@@ -400,39 +396,36 @@ fun MessengerScreen(
         }
         error = null
         runCatching {
+            val startIndex = if (older) messages.size else 0
+            val response = socketClient.sendRequest(
+                mapOf(
+                    "type" to "messenger",
+                    "action" to "load_messages",
+                    "target" to mapOf("id" to chat.id, "type" to chat.type),
+                    "startIndex" to startIndex
+                )
+            )
+            val rawMessages = response["messages"] as? List<*> ?: emptyList<Any?>()
+            val parsed = decodeMessages(rawMessages)
             if (older) {
-                // The archived PHP endpoint returns the complete conversation and has no offset pagination.
-                hasOlder = false
-                return@runCatching
+                val merged = (parsed + messages).distinctBy { it.mid ?: it.tempMid }
+                hasOlder = parsed.isNotEmpty() && parsed.size >= 25
+                messages = merged.sortedBy { it.date }
+            } else {
+                messages = parsed
+                hasOlder = parsed.size >= 25
+                selected = chat
             }
-            val parsed = messengerApi.loadMessages(chat.id).map { it.toNativeMessage(accountId) }
-            messages = parsed
-            hasOlder = false
-            selected = chat
         }.onFailure { error = it.message ?: "Не удалось загрузить сообщения" }
         loadingChat = false
         loadingOlder = false
     }
 
-    LaunchedEffect(messengerApi, sessionKey) {
-        if (sessionKey.isNotBlank()) loadChats()
-        else error = "Не найдена авторизационная сессия. Перезайдите в аккаунт."
-    }
-
-    LaunchedEffect(selected?.id, sessionKey) {
-        val chat = selected ?: return@LaunchedEffect
-        loadMessages(chat)
-        while (true) {
-            kotlinx.coroutines.delay(3_000)
-            runCatching {
-                val incoming = messengerApi.checkNewMessages(chat.id)
-                    .map { it.toNativeMessage(accountId) }
-                if (incoming.isNotEmpty()) {
-                    messages = (messages + incoming)
-                        .distinctBy { it.mid ?: it.tempMid }
-                        .sortedBy { it.date }
-                }
-            }.onFailure { error = it.message ?: "Не удалось проверить новые сообщения" }
+    LaunchedEffect(socketClient, keyword) {
+        if (keyword.isNotBlank()) loadChats()
+        else {
+            loaded = true
+            showKeyDialog = true
         }
     }
 
@@ -534,16 +527,28 @@ fun MessengerScreen(
             return
         }
         runCatching {
-            val before = messengerApi.loadMessages(chat.id)
-            messengerApi.sendMessage(chat.id, text)
-            val after = messengerApi.loadMessages(chat.id)
-            val storedText = after.lastOrNull()?.text?.let {
-                android.text.Html.fromHtml(it, android.text.Html.FROM_HTML_MODE_LEGACY).toString().trim()
+            val temp = (System.currentTimeMillis() % 1_000_000_000).toLong()
+            val response = socketClient.sendRequest(
+                mapOf(
+                    "type" to "messenger",
+                    "action" to "send_message",
+                    "temp_mid" to temp,
+                    "target" to mapOf("id" to chat.id, "type" to chat.type),
+                    "message" to text
+                )
+            )
+            val status = string(response["status"]).lowercase()
+            if (status !in setOf("", "ok", "success", "200")) {
+                throw IOException(string(response["message"]).ifBlank { "Не удалось отправить сообщение" })
             }
-            if (after.size <= before.size || storedText != text) {
-                throw IOException("Сервер не сохранил сообщение. Возможно, текст отклонён проверкой PHP API.")
-            }
-            messages = after.map { it.toNativeMessage(accountId) }
+            val sentMid = long(response["mid"])
+            messages = messages + NativeMessage(
+                mid = sentMid,
+                tempMid = if (sentMid == null) temp else null,
+                uid = accountId,
+                text = text,
+                date = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS", Locale.US).format(Date())
+            )
             messageText = ""
         }.onFailure {
             error = it.message ?: "Не удалось отправить сообщение"
