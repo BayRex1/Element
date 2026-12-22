@@ -534,9 +534,14 @@ fun MessengerScreen(
             return
         }
         runCatching {
+            val before = messengerApi.loadMessages(chat.id)
             messengerApi.sendMessage(chat.id, text)
+            val after = messengerApi.loadMessages(chat.id)
+            if (after.size <= before.size || after.lastOrNull()?.text != text) {
+                throw IOException("Сервер не сохранил сообщение. Возможно, текст отклонён проверкой PHP API.")
+            }
+            messages = after.map { it.toNativeMessage(accountId) }
             messageText = ""
-            messages = messengerApi.loadMessages(chat.id).map { it.toNativeMessage(accountId) }
         }.onFailure {
             error = it.message ?: "Не удалось отправить сообщение"
         }
