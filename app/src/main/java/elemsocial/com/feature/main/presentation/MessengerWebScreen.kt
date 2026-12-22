@@ -801,6 +801,29 @@ fun MessengerScreen(
             }
         }
     }
+    if (showKeyDialog) {
+        AlertDialog(
+            onDismissRequest = { if (keyword.isNotBlank()) showKeyDialog = false },
+            title = { Text("Секретный ключ мессенджера") },
+            text = {
+                OutlinedTextField(
+                    value = keyInput,
+                    onValueChange = { keyInput = it },
+                    visualTransformation = PasswordVisualTransformation(),
+                    label = { Text("Ключ") },
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                Button(onClick = { scope.launch { setKey() } }) { Text("Подключить") }
+            },
+            dismissButton = {
+                if (keyword.isNotBlank()) {
+                    TextButton(onClick = { showKeyDialog = false }) { Text("Отмена") }
+                }
+            }
+        )
+    }
     error?.let { message ->
         AlertDialog(onDismissRequest = { error = null }, title = { Text("Мессенджер") }, text = { Text(message) }, confirmButton = { TextButton(onClick = { error = null }) { Text("OK") } })
     }
