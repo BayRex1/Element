@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -877,7 +878,10 @@ private fun MessageBubble(
                         if (message.type in setOf("image", "video", "voice", "file")) onMediaClick()
                         else if (message.mid != null) onReact()
                     }
-                    .padding(if (message.type == "image" && message.previewBase64 != null) 0.dp else androidx.compose.foundation.layout.PaddingValues(horizontal = 13.dp, vertical = 9.dp))
+                    .padding(
+                        horizontal = if (message.type == "image" && message.previewBase64 != null) 0.dp else 13.dp,
+                        vertical = if (message.type == "image" && message.previewBase64 != null) 0.dp else 9.dp
+                    )
             ) {
                 Column {
                     MediaContent(message)
