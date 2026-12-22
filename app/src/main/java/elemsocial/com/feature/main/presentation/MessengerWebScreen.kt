@@ -14,12 +14,17 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -156,6 +161,7 @@ fun MessengerScreen(
     var previewImage by remember { mutableStateOf<String?>(null) }
     var pendingSaveMessage by remember { mutableStateOf<NativeMessage?>(null) }
     val listState = rememberLazyListState()
+    val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val scope = rememberCoroutineScope()
 
     val saveAttachmentPicker = rememberLauncherForActivityResult(
@@ -637,9 +643,12 @@ fun MessengerScreen(
             }
 
             LazyColumn(
-                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 8.dp),
+                modifier = Modifier.weight(1f).fillMaxWidth(),
                 state = listState,
-                verticalArrangement = Arrangement.spacedBy(5.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                    start = 12.dp, end = 12.dp, top = 12.dp, bottom = 14.dp
+                ),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
                 reverseLayout = false
             ) {
                 if (loadingOlder) item { Text("Загрузка…", Modifier.fillMaxWidth().padding(8.dp), color = Color.Gray, fontSize = 12.sp) }
@@ -702,14 +711,30 @@ fun MessengerScreen(
                     }
                 }
             }
-            Row(Modifier.fillMaxWidth().imePadding().padding(horizontal = 8.dp, vertical = 7.dp), verticalAlignment = Alignment.Bottom) {
+            Row(
+                Modifier.fillMaxWidth()
+                    .imePadding()
+                    .background(MessengerBackground)
+                    .padding(
+                        start = 12.dp,
+                        end = 12.dp,
+                        top = 8.dp,
+                        bottom = if (imeVisible) 8.dp else 104.dp
+                    ),
+                verticalAlignment = Alignment.Bottom
+            ) {
                 RoundAction(Icons.Default.Add, "Вложение", onClick = { attachmentPicker.launch(arrayOf("*/*")) })
-                Box(Modifier.weight(1f).padding(horizontal = 7.dp).border(1.dp, Color(0xFF343434), RoundedCornerShape(28.dp)).background(MessengerSurface, RoundedCornerShape(28.dp))) {
+                Box(
+                    Modifier.weight(1f)
+                        .padding(horizontal = 7.dp)
+                        .border(1.dp, Color(0xFF343434), RoundedCornerShape(26.dp))
+                        .background(MessengerSurface, RoundedCornerShape(26.dp))
+                ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         OutlinedTextField(
                             value = messageText,
                             onValueChange = { messageText = it },
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp, max = 120.dp),
                             placeholder = { Text("Сообщение", color = Color(0xFF9D9D9D)) },
                             singleLine = false,
                             maxLines = 4,
@@ -830,33 +855,59 @@ private fun MessageBubble(
     onDelete: () -> Unit,
     onMediaClick: () -> Unit
 ) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start) {
-        Column(horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val bubbleMaxWidth = maxWidth * 0.78f
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start
+        ) {
+        Column(
+            modifier = Modifier.widthIn(max = bubbleMaxWidth),
+            horizontalAlignment = if (mine) Alignment.End else Alignment.Start
+        ) {
             if (!mine && message.author.isNotBlank()) {
                 Text(message.author, color = MessengerAccent, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 1.dp))
             }
             Box(
                 Modifier
-                    .width(if (message.type == "image") 300.dp else 0.dp)
-                    .let { if (message.type == "image") it else Modifier }
-                    .clip(RoundedCornerShape(18.dp, 18.dp, if (mine) 5.dp else 18.dp, if (mine) 5.dp else 18.dp))
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp, 20.dp, if (mine) 6.dp else 20.dp, if (mine) 6.dp else 20.dp))
                     .background(if (mine) MessengerAccent else MessengerIncoming)
                     .clickable {
                         if (message.type in setOf("image", "video", "voice", "file")) onMediaClick()
                         else if (message.mid != null) onReact()
                     }
-                    .padding(if (message.type == "image" && message.previewBase64 != null) 0.dp else 11.dp)
+                    .padding(if (message.type == "image" && message.previewBase64 != null) 0.dp else androidx.compose.foundation.layout.PaddingValues(horizontal = 13.dp, vertical = 9.dp))
             ) {
                 Column {
                     MediaContent(message)
                     if (message.type == "text" && message.text.isNotBlank()) {
-                        Text(message.text, color = if (mine) Color.Black else Color.White, fontSize = 17.sp, lineHeight = 21.sp)
+                        Text(
+                            message.text,
+                            color = if (mine) Color(0xFF17130A) else Color.White,
+                            fontSize = 16.sp,
+                            lineHeight = 22.sp
+                        )
                     } else if (message.type != "image" && message.text.isNotBlank()) {
-                        Text(message.text, color = if (mine) Color.Black else Color.White, fontSize = 16.sp)
+                        Text(
+                            message.text,
+                            color = if (mine) Color(0xFF17130A) else Color.White,
+                            fontSize = 15.sp,
+                            lineHeight = 21.sp
+                        )
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-                        Text(formatMessageTime(message.date), color = if (mine) Color.Black.copy(alpha = .5f) else Color.Gray, fontSize = 11.sp)
-                        if (mine) Icon(Icons.Default.DoneAll, null, tint = Color.Black.copy(alpha = .45f), modifier = Modifier.size(17.dp).padding(start = 2.dp))
+                        Text(
+                            formatMessageTime(message.date),
+                            color = if (mine) Color(0xFF4E3C19).copy(alpha = .78f) else Color(0xFF9A9A9A),
+                            fontSize = 10.sp
+                        )
+                        if (mine) Icon(
+                            Icons.Default.DoneAll,
+                            null,
+                            tint = Color(0xFF4E3C19).copy(alpha = .68f),
+                            modifier = Modifier.size(15.dp).padding(start = 2.dp)
+                        )
                     }
                 }
             }
@@ -868,11 +919,19 @@ private fun MessageBubble(
                 }
             }
             if (mine && message.mid != null) {
-                Row(horizontalArrangement = Arrangement.End) {
-                    IconButton(onClick = onEdit, modifier = Modifier.size(30.dp)) { Icon(Icons.Default.Edit, "Изменить", tint = Color.Gray, modifier = Modifier.size(15.dp)) }
-                    IconButton(onClick = onDelete, modifier = Modifier.size(30.dp)) { Icon(Icons.Default.Delete, "Удалить", tint = Color.Gray, modifier = Modifier.size(15.dp)) }
+                Row(
+                    modifier = Modifier.padding(top = 1.dp, end = 2.dp),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    IconButton(onClick = onEdit, modifier = Modifier.size(25.dp)) {
+                        Icon(Icons.Default.Edit, "Изменить", tint = Color(0xFF777777), modifier = Modifier.size(13.dp))
+                    }
+                    IconButton(onClick = onDelete, modifier = Modifier.size(25.dp)) {
+                        Icon(Icons.Default.Delete, "Удалить", tint = Color(0xFF777777), modifier = Modifier.size(13.dp))
+                    }
                 }
             }
+        }
         }
     }
 }
