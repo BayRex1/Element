@@ -12,6 +12,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
@@ -33,6 +35,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -55,6 +58,8 @@ import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
@@ -137,7 +142,8 @@ private val MessengerIncoming = Color(0xFF171717)
 fun MessengerScreen(
     socketClient: ElementSocketClient,
     accountId: Int?,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onConversationVisibilityChanged: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val prefs = remember(context) {
@@ -165,6 +171,10 @@ fun MessengerScreen(
     val listState = rememberLazyListState()
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(selected?.id, selected?.type) {
+        onConversationVisibilityChanged(selected != null)
+    }
 
     val saveAttachmentPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("*/*")
@@ -648,19 +658,31 @@ fun MessengerScreen(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 state = listState,
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                    start = 12.dp, end = 12.dp, top = 12.dp, bottom = 14.dp
+                    start = 14.dp, end = 14.dp, top = 12.dp, bottom = 18.dp
                 ),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
                 reverseLayout = false
             ) {
-                if (loadingOlder) item { Text("Загрузка…", Modifier.fillMaxWidth().padding(8.dp), color = Color.Gray, fontSize = 12.sp) }
-                var previousDate: String? = null
-                items(visibleMessages, key = { it.mid ?: it.tempMid ?: it.hashCode().toLong() }) { msg ->
+                if (loadingOlder) item { Text("Загружаем более ранние сообщения…", Modifier.fillMaxWidth().padding(8.dp), color = Color.Gray, fontSize = 12.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center) }
+                if (loadingChat && visibleMessages.isEmpty()) {
+                    items(5) { index ->
+                        Box(Modifier.fillMaxWidth(), contentAlignment = if (index % 2 == 0) Alignment.CenterEnd else Alignment.CenterStart) {
+                            Box(Modifier.width((112 + index * 19).dp).height(48.dp).clip(RoundedCornerShape(20.dp)).background(Color(0xFF1B1B1B)))
+                        }
+                    }
+                } else if (visibleMessages.isEmpty()) {
+                    item {
+                        Column(Modifier.fillMaxWidth().padding(vertical = 64.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(if (searchText.isBlank()) "Пока нет сообщений" else "Ничего не найдено", color = Color(0xFFB8B8B8), fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                            Text(if (searchText.isBlank()) "Напишите первым — переписка появится здесь" else "Попробуйте изменить запрос", color = Color(0xFF777777), fontSize = 13.sp)
+                        }
+                    }
+                } else itemsIndexed(visibleMessages, key = { _, msg -> msg.mid ?: msg.tempMid ?: msg.hashCode().toLong() }) { index, msg ->
                     val dateLabel = formatDayLabel(msg.date)
-                    if (dateLabel != previousDate) {
-                        previousDate = dateLabel
-                        Box(Modifier.fillMaxWidth().padding(vertical = 7.dp), contentAlignment = Alignment.Center) {
-                            Text(dateLabel, Modifier.background(Color(0xFF171717), RoundedCornerShape(18.dp)).padding(horizontal = 15.dp, vertical = 5.dp), color = Color(0xFFE8E8E8), fontSize = 14.sp)
+                    val previousDate = visibleMessages.getOrNull(index - 1)?.date?.let(::formatDayLabel)
+                    if (dateLabel.isNotBlank() && dateLabel != previousDate) {
+                        Box(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 8.dp), contentAlignment = Alignment.Center) {
+                            Text(dateLabel, Modifier.background(Color(0xFF242424), RoundedCornerShape(18.dp)).padding(horizontal = 13.dp, vertical = 5.dp), color = Color(0xFFB8B8B8), fontSize = 12.sp)
                         }
                     }
                     MessageBubble(
@@ -715,14 +737,10 @@ fun MessengerScreen(
             }
             Row(
                 Modifier.fillMaxWidth()
-                    .imePadding()
                     .background(MessengerBackground)
-                    .padding(
-                        start = 12.dp,
-                        end = 12.dp,
-                        top = 8.dp,
-                        bottom = if (imeVisible) 8.dp else 104.dp
-                    ),
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.Bottom
             ) {
                 RoundAction(Icons.Default.Add, "Вложение", onClick = { attachmentPicker.launch(arrayOf("*/*")) })
@@ -857,8 +875,9 @@ private fun MessageBubble(
     onDelete: () -> Unit,
     onMediaClick: () -> Unit
 ) {
+    var menuOpen by remember(message.mid, message.tempMid) { mutableStateOf(false) }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val bubbleMaxWidth = maxWidth * 0.78f
+        val bubbleMaxWidth = (maxWidth * 0.78f).coerceAtMost(420.dp)
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start
@@ -872,13 +891,17 @@ private fun MessageBubble(
             }
             Box(
                 Modifier
+                    .widthIn(max = bubbleMaxWidth)
                     .wrapContentWidth()
-                    .clip(RoundedCornerShape(20.dp, 20.dp, if (mine) 6.dp else 20.dp, if (mine) 6.dp else 20.dp))
+                    .clip(RoundedCornerShape(20.dp, 20.dp, if (mine) 7.dp else 20.dp, if (mine) 20.dp else 7.dp))
                     .background(if (mine) MessengerAccent else MessengerIncoming)
-                    .clickable {
-                        if (message.type in setOf("image", "video", "voice", "file")) onMediaClick()
-                        else if (message.mid != null) onReact()
-                    }
+                    .combinedClickable(
+                        onClick = {
+                            if (message.type in setOf("image", "video", "voice", "file")) onMediaClick()
+                            else if (message.mid != null) onReact()
+                        },
+                        onLongClick = { if (mine && message.mid != null) menuOpen = true }
+                    )
                     .padding(
                         horizontal = if (message.type == "image" && message.previewBase64 != null) 0.dp else 13.dp,
                         vertical = if (message.type == "image" && message.previewBase64 != null) 0.dp else 9.dp
@@ -886,9 +909,18 @@ private fun MessageBubble(
             ) {
                 Column {
                     MediaContent(message)
-                    if (message.type == "text" && message.text.isNotBlank()) {
+                    val displayText = message.text.ifBlank {
+                        when (message.type) {
+                            "image" -> "Фото"
+                            "video" -> "Видео"
+                            "voice" -> "Голосовое сообщение"
+                            "file" -> message.fileName ?: "Файл"
+                            else -> "Сообщение"
+                        }
+                    }
+                    if (message.type == "text") {
                         Text(
-                            message.text,
+                            displayText,
                             color = if (mine) Color(0xFF17130A) else Color.White,
                             fontSize = 16.sp,
                             lineHeight = 22.sp
@@ -901,7 +933,7 @@ private fun MessageBubble(
                             lineHeight = 21.sp
                         )
                     }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.align(Alignment.End), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             formatMessageTime(message.date),
                             color = if (mine) Color(0xFF4E3C19).copy(alpha = .78f) else Color(0xFF9A9A9A),
@@ -923,18 +955,9 @@ private fun MessageBubble(
                     }
                 }
             }
-            if (mine && message.mid != null) {
-                Row(
-                    modifier = Modifier.padding(top = 1.dp, end = 2.dp),
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    IconButton(onClick = onEdit, modifier = Modifier.size(25.dp)) {
-                        Icon(Icons.Default.Edit, "Изменить", tint = Color(0xFF777777), modifier = Modifier.size(13.dp))
-                    }
-                    IconButton(onClick = onDelete, modifier = Modifier.size(25.dp)) {
-                        Icon(Icons.Default.Delete, "Удалить", tint = Color(0xFF777777), modifier = Modifier.size(13.dp))
-                    }
-                }
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                DropdownMenuItem(text = { Text("Изменить") }, leadingIcon = { Icon(Icons.Default.Edit, null) }, onClick = { menuOpen = false; onEdit() })
+                DropdownMenuItem(text = { Text("Удалить") }, leadingIcon = { Icon(Icons.Default.Delete, null) }, onClick = { menuOpen = false; onDelete() })
             }
         }
         }
