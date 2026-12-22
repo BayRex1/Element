@@ -106,7 +106,7 @@ import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
-private data class NativeChat(
+internal data class NativeChat(
     val id: Int,
     val type: Int,
     val name: String,
@@ -116,7 +116,7 @@ private data class NativeChat(
     val online: Boolean = false
 )
 
-private data class NativeMessage(
+internal data class NativeMessage(
     val mid: Long? = null,
     val tempMid: Long? = null,
     val uid: Int? = null,
@@ -142,6 +142,7 @@ private val MessengerIncoming = Color(0xFF171717)
 fun MessengerScreen(
     socketClient: ElementSocketClient,
     accountId: Int?,
+    sessionKey: String,
     modifier: Modifier = Modifier,
     onConversationVisibilityChanged: (Boolean) -> Unit = {}
 ) {
@@ -161,7 +162,7 @@ fun MessengerScreen(
     var messageText by remember { mutableStateOf("") }
     var editing by remember { mutableStateOf<NativeMessage?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
-    var showKeyDialog by remember { mutableStateOf(keyword.isBlank()) }
+    var showKeyDialog by remember { mutableStateOf(false) }
     var searchOpen by remember { mutableStateOf(false) }
     var searchText by remember { mutableStateOf("") }
     var showEmojiPicker by remember { mutableStateOf(false) }
@@ -171,6 +172,7 @@ fun MessengerScreen(
     val listState = rememberLazyListState()
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val scope = rememberCoroutineScope()
+    val messengerApi = remember(sessionKey) { MessengerApi(sessionKey) }
 
     LaunchedEffect(selected?.id, selected?.type) {
         onConversationVisibilityChanged(selected != null)
@@ -222,45 +224,7 @@ fun MessengerScreen(
                         else -> "file"
                     }
                     val encoded = Base64.encodeToString(data, Base64.NO_WRAP)
-                    val payload = JSONObject()
-                        .put("type", type)
-                        .put("text", "")
-                        .put("file", JSONObject()
-                            .put("name", fileName)
-                            .put("mime_type", mime)
-                            .put("base64", encoded))
-                        .toString()
-                    val temp = (System.currentTimeMillis() % 1_000_000_000).toLong()
-                    val response = socketClient.sendRequest(
-                        mapOf(
-                            "type" to "messenger",
-                            "action" to "send_message",
-                            "temp_mid" to temp,
-                            "target" to mapOf("id" to chat.id, "type" to chat.type),
-                            "message" to payload
-                        )
-                    )
-                    val status = response["status"]?.toString()?.lowercase(Locale.ROOT)
-                    if (status != null && status !in setOf("ok", "success")) {
-                        throw IOException(response["text"]?.toString() ?: response["message"]?.toString() ?: "Не удалось отправить файл")
-                    }
-                    val mid = (response["mid"] as? Number)?.toLong()
-                    messages = messages + NativeMessage(
-                        mid = mid,
-                        tempMid = if (mid == null) temp else null,
-                        uid = accountId,
-                        text = when (type) {
-                            "image" -> "Фото"
-                            "video" -> "Видео"
-                            "voice" -> "Аудио"
-                            else -> fileName
-                        },
-                        type = type,
-                        fileName = fileName,
-                        previewBase64 = encoded,
-                        fileBase64 = encoded,
-                        date = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS", Locale.US).format(Date())
-                    )
+                    throw IOException("Сервер из архива Element 26.1 поддерживает только текстовые сообщения. Отправка файлов в его PHP API не реализована.")
                 }.onFailure { error = it.message ?: "Не удалось отправить вложение" }
             }
         }
@@ -394,11 +358,23 @@ fun MessengerScreen(
     }
 
     suspend fun loadChats() {
+        loaded = false
         runCatching {
-            val response = socketClient.sendRequest(mapOf("type" to "messenger", "action" to "load_chats"))
-            chats = parseChats(response["chats"])
+            chats = messengerApi.loadChats().map { chat ->
+                NativeChat(
+                    id = chat.id,
+                    type = 0,
+                    name = chat.name,
+                    avatar = chat.avatar,
+                    lastMessage = chat.lastMessage,
+                    online = false
+                )
+            }
             loaded = true
-        }.onFailure { error = it.message ?: "Не удалось загрузить чаты" }
+        }.onFailure {
+            loaded = true
+            error = it.message ?: "Не удалось загрузить чаты"
+        }
     }
 
     suspend fun decodeMessages(rawMessages: List<*>): List<NativeMessage> {
@@ -424,39 +400,40 @@ fun MessengerScreen(
         }
         error = null
         runCatching {
-            val startIndex = if (older) messages.size else 0
-            val response = socketClient.sendRequest(
-                mapOf(
-                    "type" to "messenger",
-                    "action" to "load_messages",
-                    "target" to mapOf("id" to chat.id, "type" to chat.type),
-                    "startIndex" to startIndex
-                )
-            )
-            val rawMessages = response["messages"] as? List<*> ?: emptyList<Any?>()
-            val parsed = decodeMessages(rawMessages)
             if (older) {
-                val merged = (parsed + messages).distinctBy { it.mid ?: it.tempMid }
-                hasOlder = parsed.isNotEmpty() && parsed.size >= 25
-                messages = merged.sortedBy { it.date }
-            } else {
-                messages = parsed
-                hasOlder = parsed.size >= 25
-                selected = chat
+                // The archived PHP endpoint returns the complete conversation and has no offset pagination.
+                hasOlder = false
+                return@runCatching
             }
+            val parsed = messengerApi.loadMessages(chat.id).map { it.toNativeMessage(accountId) }
+            messages = parsed
+            hasOlder = false
+            selected = chat
         }.onFailure { error = it.message ?: "Не удалось загрузить сообщения" }
         loadingChat = false
         loadingOlder = false
     }
 
-    LaunchedEffect(socketClient, keyword) {
-        if (keyword.isNotBlank()) loadChats()
+    LaunchedEffect(messengerApi, sessionKey) {
+        if (sessionKey.isNotBlank()) loadChats()
+        else error = "Не найдена авторизационная сессия. Перезайдите в аккаунт."
     }
 
-    LaunchedEffect(selected?.id, selected?.type, keyword) {
+    LaunchedEffect(selected?.id, sessionKey) {
         val chat = selected ?: return@LaunchedEffect
-        if (keyword.isBlank()) return@LaunchedEffect
         loadMessages(chat)
+        while (true) {
+            kotlinx.coroutines.delay(3_000)
+            runCatching {
+                val incoming = messengerApi.checkNewMessages(chat.id)
+                    .map { it.toNativeMessage(accountId) }
+                if (incoming.isNotEmpty()) {
+                    messages = (messages + incoming)
+                        .distinctBy { it.mid ?: it.tempMid }
+                        .sortedBy { it.date }
+                }
+            }.onFailure { error = it.message ?: "Не удалось проверить новые сообщения" }
+        }
     }
 
     LaunchedEffect(selected?.id, selected?.type) {
@@ -556,22 +533,13 @@ fun MessengerScreen(
             } else error = string(response["text"]).ifBlank { string(response["message"]).ifBlank { "Не удалось изменить сообщение" } }
             return
         }
-        val temp = (System.currentTimeMillis() % 1_000_000_000).toLong()
-        val response = socketClient.sendRequest(
-            mapOf(
-                "type" to "messenger", "action" to "send_message", "temp_mid" to temp,
-                "target" to mapOf("id" to chat.id, "type" to chat.type), "message" to text
-            )
-        )
-        val sentMid = long(response["mid"])
-        messages = messages + NativeMessage(
-            mid = sentMid,
-            tempMid = if (sentMid == null) temp else null,
-            uid = accountId,
-            text = text,
-            date = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS", Locale.US).format(Date())
-        )
-        messageText = ""
+        runCatching {
+            messengerApi.sendMessage(chat.id, text)
+            messageText = ""
+            messages = messengerApi.loadMessages(chat.id).map { it.toNativeMessage(accountId) }
+        }.onFailure {
+            error = it.message ?: "Не удалось отправить сообщение"
+        }
     }
 
     val visibleMessages = if (searchText.isBlank()) messages else messages.filter {
@@ -586,7 +554,7 @@ fun MessengerScreen(
             ) {
                 Text("Мессенджер", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.weight(1f))
-                IconButton(onClick = { showKeyDialog = true }) { Icon(Icons.Default.Settings, "Ключ", tint = Color.White) }
+                Text("Подключено к серверу", color = Color(0xFF858585), fontSize = 12.sp)
             }
             if (!loaded) Text("Загрузка чатов…", Modifier.padding(20.dp), color = Color.Gray)
             else if (chats.isEmpty()) Text("Чатов пока нет", Modifier.padding(20.dp), color = Color.Gray)
@@ -780,15 +748,7 @@ fun MessengerScreen(
         }
     }
 
-    if (showKeyDialog) {
-        AlertDialog(
-            onDismissRequest = { if (keyword.isNotBlank()) showKeyDialog = false },
-            title = { Text("Секретный ключ мессенджера") },
-            text = { OutlinedTextField(keyInput, { keyInput = it }, visualTransformation = PasswordVisualTransformation(), label = { Text("Ключ") }) },
-            confirmButton = { Button(onClick = { scope.launch { setKey() } }) { Text("Подключить") } },
-            dismissButton = { if (keyword.isNotBlank()) TextButton(onClick = { showKeyDialog = false }) { Text("Отмена") } }
-        )
-    }
+    // The legacy PHP messenger uses the account S_KEY cookie and has no separate AES-key handshake.
     if (showChatMenu) {
         AlertDialog(
             onDismissRequest = { showChatMenu = false },
@@ -802,10 +762,7 @@ fun MessengerScreen(
                         showChatMenu = false
                         if (chat != null) scope.launch { loadMessages(chat) }
                     }) { Text("Обновить сообщения") }
-                    TextButton(onClick = {
-                        showChatMenu = false
-                        showKeyDialog = true
-                    }) { Text("Настроить секретный ключ") }
+                    Text("Используется авторизация аккаунта Element через S_KEY.")
                 }
             },
             confirmButton = { TextButton(onClick = { showChatMenu = false }) { Text("Закрыть") } }
