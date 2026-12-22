@@ -429,6 +429,11 @@ fun MessengerScreen(
         }
     }
 
+    LaunchedEffect(selected?.id, selected?.type, keyword) {
+        val chat = selected ?: return@LaunchedEffect
+        if (keyword.isNotBlank()) loadMessages(chat)
+    }
+
     LaunchedEffect(selected?.id, selected?.type) {
         socketClient.events.collect { event ->
             if (event["type"]?.toString() != "messenger") return@collect
