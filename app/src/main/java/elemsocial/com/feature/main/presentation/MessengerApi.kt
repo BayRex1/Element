@@ -155,7 +155,7 @@ internal class MessengerApi(sessionKey: String) {
 
 internal fun LegacyMessengerMessage.toNativeMessage(accountId: Int?): NativeMessage {
     val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-    val timestamp = if (time.matches(Regex("\\d{2}:\\d{2}"))) "${today}T${time}:00" else time
+    val timestamp = if (time.matches(Regex("\\d{2}:\\d{2}"))) "${today} ${time}:00" else time
     val stableId = "$from:$to:$time:$text".hashCode().toLong()
     return NativeMessage(
         tempMid = stableId,
