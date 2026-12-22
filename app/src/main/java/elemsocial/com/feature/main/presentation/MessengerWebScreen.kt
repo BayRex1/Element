@@ -537,7 +537,10 @@ fun MessengerScreen(
             val before = messengerApi.loadMessages(chat.id)
             messengerApi.sendMessage(chat.id, text)
             val after = messengerApi.loadMessages(chat.id)
-            if (after.size <= before.size || after.lastOrNull()?.text != text) {
+            val storedText = after.lastOrNull()?.text?.let {
+                android.text.Html.fromHtml(it, android.text.Html.FROM_HTML_MODE_LEGACY).toString().trim()
+            }
+            if (after.size <= before.size || storedText != text) {
                 throw IOException("Сервер не сохранил сообщение. Возможно, текст отклонён проверкой PHP API.")
             }
             messages = after.map { it.toNativeMessage(accountId) }
