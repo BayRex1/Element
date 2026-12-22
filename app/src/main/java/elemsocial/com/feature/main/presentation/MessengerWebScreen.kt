@@ -1,26 +1,41 @@
 package elemsocial.com.feature.main.presentation
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.BitmapFactory
+import android.net.Uri
+import android.provider.OpenableColumns
 import android.util.Base64
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -43,6 +58,8 @@ import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
@@ -50,6 +67,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Button
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.window.Dialog
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -81,12 +99,14 @@ import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
+import java.net.URL
+import java.io.IOException
 import java.util.Locale
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
-private data class NativeChat(
+internal data class NativeChat(
     val id: Int,
     val type: Int,
     val name: String,
@@ -96,7 +116,7 @@ private data class NativeChat(
     val online: Boolean = false
 )
 
-private data class NativeMessage(
+internal data class NativeMessage(
     val mid: Long? = null,
     val tempMid: Long? = null,
     val uid: Int? = null,
@@ -105,6 +125,8 @@ private data class NativeMessage(
     val type: String = "text",
     val fileName: String? = null,
     val previewBase64: String? = null,
+    val fileBase64: String? = null,
+    val mediaUrl: String? = null,
     val duration: Int = 0,
     val date: String = "",
     val edited: Boolean = false,
@@ -120,7 +142,9 @@ private val MessengerIncoming = Color(0xFF171717)
 fun MessengerScreen(
     socketClient: ElementSocketClient,
     accountId: Int?,
-    modifier: Modifier = Modifier
+    sessionKey: String,
+    modifier: Modifier = Modifier,
+    onConversationVisibilityChanged: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val prefs = remember(context) {
@@ -138,11 +162,72 @@ fun MessengerScreen(
     var messageText by remember { mutableStateOf("") }
     var editing by remember { mutableStateOf<NativeMessage?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
-    var showKeyDialog by remember { mutableStateOf(keyword.isBlank()) }
+    var showKeyDialog by remember { mutableStateOf(prefs.getString("keyword", "").isNullOrBlank()) }
     var searchOpen by remember { mutableStateOf(false) }
     var searchText by remember { mutableStateOf("") }
+    var showEmojiPicker by remember { mutableStateOf(false) }
+    var showChatMenu by remember { mutableStateOf(false) }
+    var previewImage by remember { mutableStateOf<String?>(null) }
+    var pendingSaveMessage by remember { mutableStateOf<NativeMessage?>(null) }
     val listState = rememberLazyListState()
+    val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(selected?.id, selected?.type) {
+        onConversationVisibilityChanged(selected != null)
+    }
+
+    val saveAttachmentPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("*/*")
+    ) { uri: Uri? ->
+        val message = pendingSaveMessage
+        val attachmentBase64 = message?.fileBase64 ?: message?.previewBase64
+        if (uri != null && message != null && !attachmentBase64.isNullOrBlank()) {
+            scope.launch {
+                runCatching {
+                    val raw = attachmentBase64.substringAfter("base64,", attachmentBase64)
+                    val bytes = Base64.decode(raw, Base64.DEFAULT)
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                            ?: throw IOException("Не удалось сохранить файл")
+                    }
+                }.onFailure { error = it.message ?: "Не удалось сохранить файл" }
+            }
+        }
+        pendingSaveMessage = null
+    }
+
+    val attachmentPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                runCatching {
+                    val resolver = context.contentResolver
+                    val mime = resolver.getType(uri).orEmpty().lowercase(Locale.ROOT)
+                    val fileName = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                        ?.use { cursor ->
+                            if (cursor.moveToFirst()) cursor.getString(cursor.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME)) else null
+                        } ?: "attachment"
+                    val data = withContext(Dispatchers.IO) {
+                        resolver.openInputStream(uri)?.use { it.readBytes() }
+                            ?: throw IOException("Не удалось прочитать файл")
+                    }
+                    if (data.isEmpty()) throw IOException("Файл пустой")
+                    if (data.size > 12 * 1024 * 1024) throw IOException("Файл больше 12 МБ — выберите файл поменьше")
+                    val chat = selected ?: throw IOException("Сначала откройте чат")
+                    val type = when {
+                        mime.startsWith("image/") -> "image"
+                        mime.startsWith("video/") -> "video"
+                        mime.startsWith("audio/") -> "voice"
+                        else -> "file"
+                    }
+                    val encoded = Base64.encodeToString(data, Base64.NO_WRAP)
+                    throw IOException("Сервер из архива Element 26.1 поддерживает только текстовые сообщения. Отправка файлов в его PHP API не реализована.")
+                }.onFailure { error = it.message ?: "Не удалось отправить вложение" }
+            }
+        }
+    }
 
     fun map(value: Any?): Map<String, Any?>? = when (value) {
         is Map<*, *> -> value.entries.associate { it.key.toString() to it.value }
@@ -243,6 +328,8 @@ fun MessengerScreen(
             previewBase64 = string(preview?.get("base64")).ifBlank {
                 string(file?.get("base64")).ifBlank { null }
             },
+            fileBase64 = string(file?.get("base64")).ifBlank { null },
+            mediaUrl = string(file?.get("url")).ifBlank { string(file?.get("download_url")).ifBlank { null } },
             duration = int(file?.get("duration")) ?: 0,
             date = string(raw["date"]),
             edited = decrypted?.get("is_edited") == true,
@@ -270,11 +357,20 @@ fun MessengerScreen(
     }
 
     suspend fun loadChats() {
+        loaded = false
+        error = null
         runCatching {
             val response = socketClient.sendRequest(mapOf("type" to "messenger", "action" to "load_chats"))
+            val status = string(response["status"]).lowercase()
+            if (status !in setOf("", "ok", "success", "200")) {
+                throw IOException(string(response["message"]).ifBlank { "Сервер не смог загрузить чаты" })
+            }
             chats = parseChats(response["chats"])
             loaded = true
-        }.onFailure { error = it.message ?: "Не удалось загрузить чаты" }
+        }.onFailure {
+            loaded = true
+            error = it.message ?: "Не удалось загрузить чаты"
+        }
     }
 
     suspend fun decodeMessages(rawMessages: List<*>): List<NativeMessage> {
@@ -327,12 +423,15 @@ fun MessengerScreen(
 
     LaunchedEffect(socketClient, keyword) {
         if (keyword.isNotBlank()) loadChats()
+        else {
+            loaded = true
+            showKeyDialog = true
+        }
     }
 
     LaunchedEffect(selected?.id, selected?.type, keyword) {
         val chat = selected ?: return@LaunchedEffect
-        if (keyword.isBlank()) return@LaunchedEffect
-        loadMessages(chat)
+        if (keyword.isNotBlank()) loadMessages(chat)
     }
 
     LaunchedEffect(selected?.id, selected?.type) {
@@ -387,7 +486,7 @@ fun MessengerScreen(
     LaunchedEffect(listState, selected?.id) {
         androidx.compose.runtime.snapshotFlow { listState.firstVisibleItemIndex }
             .collect { index ->
-                if (index <= 1 && selected != null && !loadingChat) {
+                if (index <= 1 && selected != null && !loadingChat && !loadingOlder && messages.isNotEmpty()) {
                     loadMessages(selected!!, older = true)
                 }
             }
@@ -432,22 +531,33 @@ fun MessengerScreen(
             } else error = string(response["text"]).ifBlank { string(response["message"]).ifBlank { "Не удалось изменить сообщение" } }
             return
         }
-        val temp = (System.currentTimeMillis() % 1_000_000_000).toLong()
-        val response = socketClient.sendRequest(
-            mapOf(
-                "type" to "messenger", "action" to "send_message", "temp_mid" to temp,
-                "target" to mapOf("id" to chat.id, "type" to chat.type), "message" to text
+        runCatching {
+            val temp = (System.currentTimeMillis() % 1_000_000_000).toLong()
+            val response = socketClient.sendRequest(
+                mapOf(
+                    "type" to "messenger",
+                    "action" to "send_message",
+                    "temp_mid" to temp,
+                    "target" to mapOf("id" to chat.id, "type" to chat.type),
+                    "message" to text
+                )
             )
-        )
-        val sentMid = long(response["mid"])
-        messages = messages + NativeMessage(
-            mid = sentMid,
-            tempMid = if (sentMid == null) temp else null,
-            uid = accountId,
-            text = text,
-            date = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS", Locale.US).format(Date())
-        )
-        messageText = ""
+            val status = string(response["status"]).lowercase()
+            if (status !in setOf("", "ok", "success", "200")) {
+                throw IOException(string(response["message"]).ifBlank { "Не удалось отправить сообщение" })
+            }
+            val sentMid = long(response["mid"])
+            messages = messages + NativeMessage(
+                mid = sentMid,
+                tempMid = if (sentMid == null) temp else null,
+                uid = accountId,
+                text = text,
+                date = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS", Locale.US).format(Date())
+            )
+            messageText = ""
+        }.onFailure {
+            error = it.message ?: "Не удалось отправить сообщение"
+        }
     }
 
     val visibleMessages = if (searchText.isBlank()) messages else messages.filter {
@@ -462,7 +572,7 @@ fun MessengerScreen(
             ) {
                 Text("Мессенджер", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.weight(1f))
-                IconButton(onClick = { showKeyDialog = true }) { Icon(Icons.Default.Settings, "Ключ", tint = Color.White) }
+                Text("Подключено к серверу", color = Color(0xFF858585), fontSize = 12.sp)
             }
             if (!loaded) Text("Загрузка чатов…", Modifier.padding(20.dp), color = Color.Gray)
             else if (chats.isEmpty()) Text("Чатов пока нет", Modifier.padding(20.dp), color = Color.Gray)
@@ -513,10 +623,10 @@ fun MessengerScreen(
                     IconButton(onClick = { searchOpen = false; searchText = "" }) { Icon(Icons.Default.Close, "Закрыть", tint = Color.White) }
                 } else {
                     IconButton(onClick = { searchOpen = true }) { Icon(Icons.Default.Search, "Поиск", tint = Color.White) }
-                    IconButton(onClick = { /* call protocol is wired separately */ }) { Icon(Icons.Default.Call, "Позвонить", tint = Color.White) }
-                    IconButton(onClick = { /* video call protocol is wired separately */ }) { Icon(Icons.Default.Videocam, "Видео", tint = Color.White) }
+                    IconButton(onClick = { error = "Голосовые звонки пока не подключены на стороне протокола сервера." }) { Icon(Icons.Default.Call, "Позвонить", tint = Color.White) }
+                    IconButton(onClick = { error = "Видеозвонки пока не подключены на стороне протокола сервера." }) { Icon(Icons.Default.Videocam, "Видео", tint = Color.White) }
                 }
-                IconButton(onClick = { /* chat menu */ }) { Icon(Icons.Default.MoreVert, "Меню", tint = Color.White) }
+                IconButton(onClick = { showChatMenu = true }) { Icon(Icons.Default.MoreVert, "Меню", tint = Color.White) }
             }
 
             if (editing != null) {
@@ -531,19 +641,34 @@ fun MessengerScreen(
             }
 
             LazyColumn(
-                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 8.dp),
+                modifier = Modifier.weight(1f).fillMaxWidth(),
                 state = listState,
-                verticalArrangement = Arrangement.spacedBy(5.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                    start = 14.dp, end = 14.dp, top = 12.dp, bottom = 18.dp
+                ),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
                 reverseLayout = false
             ) {
-                if (loadingOlder) item { Text("Загрузка…", Modifier.fillMaxWidth().padding(8.dp), color = Color.Gray, fontSize = 12.sp) }
-                var previousDate: String? = null
-                items(visibleMessages, key = { it.mid ?: it.tempMid ?: it.hashCode().toLong() }) { msg ->
+                if (loadingOlder) item { Text("Загружаем более ранние сообщения…", Modifier.fillMaxWidth().padding(8.dp), color = Color.Gray, fontSize = 12.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center) }
+                if (loadingChat && visibleMessages.isEmpty()) {
+                    items(5) { index ->
+                        Box(Modifier.fillMaxWidth(), contentAlignment = if (index % 2 == 0) Alignment.CenterEnd else Alignment.CenterStart) {
+                            Box(Modifier.width((112 + index * 19).dp).height(48.dp).clip(RoundedCornerShape(20.dp)).background(Color(0xFF1B1B1B)))
+                        }
+                    }
+                } else if (visibleMessages.isEmpty()) {
+                    item {
+                        Column(Modifier.fillMaxWidth().padding(vertical = 64.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(if (searchText.isBlank()) "Пока нет сообщений" else "Ничего не найдено", color = Color(0xFFB8B8B8), fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                            Text(if (searchText.isBlank()) "Напишите первым — переписка появится здесь" else "Попробуйте изменить запрос", color = Color(0xFF777777), fontSize = 13.sp)
+                        }
+                    }
+                } else itemsIndexed(visibleMessages, key = { _, msg -> msg.mid ?: msg.tempMid ?: msg.hashCode().toLong() }) { index, msg ->
                     val dateLabel = formatDayLabel(msg.date)
-                    if (dateLabel != previousDate) {
-                        previousDate = dateLabel
-                        Box(Modifier.fillMaxWidth().padding(vertical = 7.dp), contentAlignment = Alignment.Center) {
-                            Text(dateLabel, Modifier.background(Color(0xFF171717), RoundedCornerShape(18.dp)).padding(horizontal = 15.dp, vertical = 5.dp), color = Color(0xFFE8E8E8), fontSize = 14.sp)
+                    val previousDate = visibleMessages.getOrNull(index - 1)?.date?.let(::formatDayLabel)
+                    if (dateLabel.isNotBlank() && dateLabel != previousDate) {
+                        Box(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 8.dp), contentAlignment = Alignment.Center) {
+                            Text(dateLabel, Modifier.background(Color(0xFF242424), RoundedCornerShape(18.dp)).padding(horizontal = 13.dp, vertical = 5.dp), color = Color(0xFFB8B8B8), fontSize = 12.sp)
                         }
                     }
                     MessageBubble(
@@ -561,23 +686,61 @@ fun MessengerScreen(
                         onDelete = {
                             val mid = msg.mid
                             if (mid != null) scope.launch {
-                                val response = socketClient.sendRequest(mapOf("type" to "messenger", "action" to "delete_message", "mid" to mid, "target" to mapOf("id" to chat.id, "type" to chat.type)))
-                                if (string(response["status"]).lowercase() in setOf("ok", "success")) messages = messages.filterNot { it.mid == mid }
-                                else error = string(response["text"]).ifBlank { "Не удалось удалить сообщение" }
+                                runCatching {
+                                    val response = socketClient.sendRequest(mapOf("type" to "messenger", "action" to "delete_message", "mid" to mid, "target" to mapOf("id" to chat.id, "type" to chat.type)))
+                                    if (string(response["status"]).lowercase() in setOf("ok", "success")) messages = messages.filterNot { it.mid == mid }
+                                    else error = string(response["text"]).ifBlank { "Не удалось удалить сообщение" }
+                                }.onFailure { error = it.message ?: "Не удалось удалить сообщение" }
+                            }
+                        },
+                        onMediaClick = {
+                            when {
+                                msg.type == "image" && !msg.previewBase64.isNullOrBlank() -> previewImage = msg.previewBase64
+                                !msg.previewBase64.isNullOrBlank() -> {
+                                    pendingSaveMessage = msg
+                                    saveAttachmentPicker.launch(msg.fileName ?: "element-attachment")
+                                }
+                                !msg.mediaUrl.isNullOrBlank() -> runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(msg.mediaUrl)))
+                                }.onFailure { error = "Не удалось открыть вложение" }
+                                else -> error = "У сервера нет доступного файла для этого вложения."
                             }
                         }
                     )
                 }
             }
 
-            Row(Modifier.fillMaxWidth().imePadding().padding(horizontal = 8.dp, vertical = 7.dp), verticalAlignment = Alignment.Bottom) {
-                RoundAction(Icons.Default.Add, "Вложение")
-                Box(Modifier.weight(1f).padding(horizontal = 7.dp).border(1.dp, Color(0xFF343434), RoundedCornerShape(28.dp)).background(MessengerSurface, RoundedCornerShape(28.dp))) {
+            if (showEmojiPicker) {
+                Row(
+                    Modifier.fillMaxWidth().background(MessengerSurface).padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    listOf("😀", "😂", "❤️", "🔥", "👍", "🥹", "🎉", "🙏").forEach { emoji ->
+                        Text(emoji, modifier = Modifier.clickable { messageText += emoji }.padding(5.dp), fontSize = 24.sp)
+                    }
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth()
+                    .background(MessengerBackground)
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.Bottom
+            ) {
+                RoundAction(Icons.Default.Add, "Вложение", onClick = { attachmentPicker.launch(arrayOf("*/*")) })
+                Box(
+                    Modifier.weight(1f)
+                        .padding(horizontal = 7.dp)
+                        .border(1.dp, Color(0xFF343434), RoundedCornerShape(26.dp))
+                        .background(MessengerSurface, RoundedCornerShape(26.dp))
+                ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         OutlinedTextField(
                             value = messageText,
                             onValueChange = { messageText = it },
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp, max = 120.dp),
                             placeholder = { Text("Сообщение", color = Color(0xFF9D9D9D)) },
                             singleLine = false,
                             maxLines = 4,
@@ -591,11 +754,11 @@ fun MessengerScreen(
                                 unfocusedContainerColor = Color.Transparent
                             )
                         )
-                        IconButton(onClick = { }) { Icon(Icons.Default.EmojiEmotions, "Эмодзи", tint = Color(0xFFD0D0D0)) }
+                        IconButton(onClick = { showEmojiPicker = !showEmojiPicker }) { Icon(Icons.Default.EmojiEmotions, "Эмодзи", tint = if (showEmojiPicker) MessengerAccent else Color(0xFFD0D0D0)) }
                     }
                 }
                 if (messageText.isBlank()) {
-                    RoundAction(Icons.Default.Mic, "Голосовое", accent = true)
+                    RoundAction(Icons.Default.Mic, "Выбрать аудио", accent = true, onClick = { attachmentPicker.launch(arrayOf("audio/*")) })
                 } else {
                     RoundAction(Icons.Default.Send, "Отправить", accent = true, onClick = { scope.launch { sendMessage() } })
                 }
@@ -603,13 +766,62 @@ fun MessengerScreen(
         }
     }
 
+    // The legacy PHP messenger uses the account S_KEY cookie and has no separate AES-key handshake.
+    if (showChatMenu) {
+        AlertDialog(
+            onDismissRequest = { showChatMenu = false },
+            title = { Text("Настройки чата") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("История сообщений: ${messages.size}")
+                    Text("Тип чата: ${selected?.type ?: 0}")
+                    TextButton(onClick = {
+                        val chat = selected
+                        showChatMenu = false
+                        if (chat != null) scope.launch { loadMessages(chat) }
+                    }) { Text("Обновить сообщения") }
+                    Text("Используется авторизация аккаунта Element через S_KEY.")
+                }
+            },
+            confirmButton = { TextButton(onClick = { showChatMenu = false }) { Text("Закрыть") } }
+        )
+    }
+    previewImage?.let { base64 ->
+        Dialog(onDismissRequest = { previewImage = null }) {
+            Box(
+                Modifier.fillMaxSize().background(Color.Black).clickable { previewImage = null },
+                contentAlignment = Alignment.Center
+            ) {
+                val bitmap by rememberBase64Bitmap(base64)
+                if (bitmap != null) {
+                    Image(bitmap = bitmap!!, contentDescription = "Просмотр изображения", modifier = Modifier.fillMaxWidth(), contentScale = ContentScale.Fit)
+                } else {
+                    Text("Не удалось открыть изображение", color = Color.White)
+                }
+            }
+        }
+    }
     if (showKeyDialog) {
         AlertDialog(
             onDismissRequest = { if (keyword.isNotBlank()) showKeyDialog = false },
             title = { Text("Секретный ключ мессенджера") },
-            text = { OutlinedTextField(keyInput, { keyInput = it }, visualTransformation = PasswordVisualTransformation(), label = { Text("Ключ") }) },
-            confirmButton = { Button(onClick = { scope.launch { setKey() } }) { Text("Подключить") } },
-            dismissButton = { if (keyword.isNotBlank()) TextButton(onClick = { showKeyDialog = false }) { Text("Отмена") } }
+            text = {
+                OutlinedTextField(
+                    value = keyInput,
+                    onValueChange = { keyInput = it },
+                    visualTransformation = PasswordVisualTransformation(),
+                    label = { Text("Ключ") },
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                Button(onClick = { scope.launch { setKey() } }) { Text("Подключить") }
+            },
+            dismissButton = {
+                if (keyword.isNotBlank()) {
+                    TextButton(onClick = { showKeyDialog = false }) { Text("Отмена") }
+                }
+            }
         )
     }
     error?.let { message ->
@@ -619,8 +831,29 @@ fun MessengerScreen(
 
 @Composable
 private fun Avatar(name: String, avatar: String?, size: androidx.compose.ui.unit.Dp) {
+    val bitmap by rememberAvatarBitmap(avatar)
     Box(Modifier.size(size).clip(CircleShape).background(Color(0xFF9D89C7)), contentAlignment = Alignment.Center) {
-        Text(name.firstOrNull()?.uppercase() ?: "?", color = Color.White, fontSize = (size.value * .42f).sp, fontWeight = FontWeight.Medium)
+        if (bitmap != null) {
+            Image(bitmap = bitmap!!, contentDescription = name, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        } else {
+            Text(name.firstOrNull()?.uppercase() ?: "?", color = Color.White, fontSize = (size.value * .42f).sp, fontWeight = FontWeight.Medium)
+        }
+    }
+}
+
+@Composable
+private fun rememberAvatarBitmap(source: String?) = produceState<ImageBitmap?>(initialValue = null, key1 = source) {
+    if (source.isNullOrBlank()) return@produceState
+    value = withContext(Dispatchers.IO) {
+        runCatching {
+            val bytes = if (source.startsWith("http://") || source.startsWith("https://")) {
+                URL(source).openStream().use { it.readBytes() }
+            } else {
+                val raw = source.substringAfter("base64,", source)
+                Base64.decode(raw, Base64.DEFAULT)
+            }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+        }.getOrNull()
     }
 }
 
@@ -637,32 +870,79 @@ private fun MessageBubble(
     mine: Boolean,
     onReact: () -> Unit,
     onEdit: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onMediaClick: () -> Unit
 ) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start) {
-        Column(horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
+    var menuOpen by remember(message.mid, message.tempMid) { mutableStateOf(false) }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val bubbleMaxWidth = (maxWidth * 0.78f).coerceAtMost(420.dp)
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start
+        ) {
+        Column(
+            modifier = Modifier.widthIn(max = bubbleMaxWidth),
+            horizontalAlignment = if (mine) Alignment.End else Alignment.Start
+        ) {
             if (!mine && message.author.isNotBlank()) {
                 Text(message.author, color = MessengerAccent, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 1.dp))
             }
             Box(
                 Modifier
-                    .width(if (message.type == "image") 300.dp else 0.dp)
-                    .let { if (message.type == "image") it else Modifier }
-                    .clip(RoundedCornerShape(18.dp, 18.dp, if (mine) 5.dp else 18.dp, if (mine) 5.dp else 18.dp))
+                    .widthIn(max = bubbleMaxWidth)
+                    .wrapContentWidth()
+                    .clip(RoundedCornerShape(20.dp, 20.dp, if (mine) 7.dp else 20.dp, if (mine) 20.dp else 7.dp))
                     .background(if (mine) MessengerAccent else MessengerIncoming)
-                    .clickable(enabled = message.mid != null) { onReact() }
-                    .padding(if (message.type == "image" && message.previewBase64 != null) 0.dp else 11.dp)
+                    .combinedClickable(
+                        onClick = {
+                            if (message.type in setOf("image", "video", "voice", "file")) onMediaClick()
+                            else if (message.mid != null) onReact()
+                        },
+                        onLongClick = { if (mine && message.mid != null) menuOpen = true }
+                    )
+                    .padding(
+                        horizontal = if (message.type == "image" && message.previewBase64 != null) 0.dp else 13.dp,
+                        vertical = if (message.type == "image" && message.previewBase64 != null) 0.dp else 9.dp
+                    )
             ) {
                 Column {
                     MediaContent(message)
-                    if (message.type == "text" && message.text.isNotBlank()) {
-                        Text(message.text, color = if (mine) Color.Black else Color.White, fontSize = 17.sp, lineHeight = 21.sp)
-                    } else if (message.type != "image" && message.text.isNotBlank()) {
-                        Text(message.text, color = if (mine) Color.Black else Color.White, fontSize = 16.sp)
+                    val displayText = message.text.ifBlank {
+                        when (message.type) {
+                            "image" -> "Фото"
+                            "video" -> "Видео"
+                            "voice" -> "Голосовое сообщение"
+                            "file" -> message.fileName ?: "Файл"
+                            else -> "Сообщение"
+                        }
                     }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-                        Text(formatMessageTime(message.date), color = if (mine) Color.Black.copy(alpha = .5f) else Color.Gray, fontSize = 11.sp)
-                        if (mine) Icon(Icons.Default.DoneAll, null, tint = Color.Black.copy(alpha = .45f), modifier = Modifier.size(17.dp).padding(start = 2.dp))
+                    if (message.type == "text") {
+                        Text(
+                            displayText,
+                            color = if (mine) Color(0xFF17130A) else Color.White,
+                            fontSize = 16.sp,
+                            lineHeight = 22.sp
+                        )
+                    } else if (message.type != "image" && message.text.isNotBlank()) {
+                        Text(
+                            message.text,
+                            color = if (mine) Color(0xFF17130A) else Color.White,
+                            fontSize = 15.sp,
+                            lineHeight = 21.sp
+                        )
+                    }
+                    Row(Modifier.align(Alignment.End), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            formatMessageTime(message.date),
+                            color = if (mine) Color(0xFF4E3C19).copy(alpha = .78f) else Color(0xFF9A9A9A),
+                            fontSize = 10.sp
+                        )
+                        if (mine) Icon(
+                            Icons.Default.DoneAll,
+                            null,
+                            tint = Color(0xFF4E3C19).copy(alpha = .68f),
+                            modifier = Modifier.size(15.dp).padding(start = 2.dp)
+                        )
                     }
                 }
             }
@@ -673,12 +953,11 @@ private fun MessageBubble(
                     }
                 }
             }
-            if (mine && message.mid != null) {
-                Row(horizontalArrangement = Arrangement.End) {
-                    IconButton(onClick = onEdit, modifier = Modifier.size(30.dp)) { Icon(Icons.Default.Edit, "Изменить", tint = Color.Gray, modifier = Modifier.size(15.dp)) }
-                    IconButton(onClick = onDelete, modifier = Modifier.size(30.dp)) { Icon(Icons.Default.Delete, "Удалить", tint = Color.Gray, modifier = Modifier.size(15.dp)) }
-                }
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                DropdownMenuItem(text = { Text("Изменить") }, leadingIcon = { Icon(Icons.Default.Edit, null) }, onClick = { menuOpen = false; onEdit() })
+                DropdownMenuItem(text = { Text("Удалить") }, leadingIcon = { Icon(Icons.Default.Delete, null) }, onClick = { menuOpen = false; onDelete() })
             }
+        }
         }
     }
 }

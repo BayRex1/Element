@@ -261,6 +261,7 @@ fun MainShell(
     modifier: Modifier = Modifier
 ) {
     var currentTab by remember { mutableStateOf(MainTab.Home) }
+    var messengerConversationOpen by remember { mutableStateOf(false) }
     var tabHistory by remember { mutableStateOf<List<MainTab>>(emptyList()) }
     var shellAccountBalance by remember { mutableStateOf(accountBalance) }
     var searchQuery by remember { mutableStateOf("") }
@@ -990,7 +991,9 @@ fun MainShell(
                             MessengerScreen(
                                 socketClient = socketClient,
                                 accountId = accountId,
-                                modifier = Modifier.fillMaxSize()
+                                sessionKey = activeAccountSessionKey.orEmpty(),
+                                modifier = Modifier.fillMaxSize(),
+                                onConversationVisibilityChanged = { messengerConversationOpen = it }
                             )
                         }
 
@@ -1092,7 +1095,8 @@ fun MainShell(
             )
         }
 
-        if (pluginUiScreen == null) UIKit.BottomNav(
+        if (pluginUiScreen == null && !(currentTab == MainTab.Messenger && messengerConversationOpen)) {
+            UIKit.BottomNav(
             items = navItems,
             selectedIndex = selectedBottomIndex,
             onSelect = { index ->
@@ -1127,7 +1131,8 @@ fun MainShell(
             },
             modifier = Modifier.align(Alignment.BottomCenter),
             showShadow = currentTab != MainTab.Settings
-        )
+            )
+        }
 
         if (currentTab == MainTab.Music && false) {
             MusicMiniPlayerBar(
