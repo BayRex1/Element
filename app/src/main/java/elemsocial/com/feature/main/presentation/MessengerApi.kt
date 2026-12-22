@@ -1,5 +1,6 @@
 package elemsocial.com.feature.main.presentation
 
+import android.text.Html
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
@@ -88,7 +89,10 @@ internal class MessengerApi(sessionKey: String) {
                 id = user.optInt("ID"),
                 name = item.optString("Name").ifBlank { user.optString("Name") }.ifBlank { username },
                 username = username,
-                avatar = item.optString("Avatar").takeIf { it.isNotBlank() && it != "None" },
+                avatar = item.optString("Avatar").takeIf { it.isNotBlank() && it != "None" }?.let { avatar ->
+                    if (avatar.startsWith("http://") || avatar.startsWith("https://")) avatar
+                    else "$BASE_URL/Content/Avatars/$avatar"
+                },
                 lastMessage = item.optString("LastMessage").takeIf { it != "null" }.orEmpty()
             )
         }
@@ -149,7 +153,7 @@ internal class MessengerApi(sessionKey: String) {
 
     companion object {
         // The website and its WebSocket endpoint share the elemsocial.com domain.
-        private const val BASE_URL = "https://elemsocial.com"
+        private const val BASE_URL = "https://web.elemsocial.com"
     }
 }
 
@@ -161,7 +165,7 @@ internal fun LegacyMessengerMessage.toNativeMessage(accountId: Int?): NativeMess
         tempMid = stableId,
         uid = from,
         author = "",
-        text = text,
+        text = Html.fromHtml(text, Html.FROM_HTML_MODE_LEGACY).toString(),
         type = "text",
         date = timestamp
     )
