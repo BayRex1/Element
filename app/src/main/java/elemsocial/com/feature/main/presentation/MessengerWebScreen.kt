@@ -493,7 +493,7 @@ fun MessengerScreen(
     LaunchedEffect(listState, selected?.id) {
         androidx.compose.runtime.snapshotFlow { listState.firstVisibleItemIndex }
             .collect { index ->
-                if (index <= 1 && selected != null && !loadingChat) {
+                if (index <= 1 && selected != null && !loadingChat && !loadingOlder && messages.isNotEmpty()) {
                     loadMessages(selected!!, older = true)
                 }
             }
