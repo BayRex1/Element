@@ -991,6 +991,7 @@ fun MainShell(
                             MessengerScreen(
                                 socketClient = socketClient,
                                 accountId = accountId,
+                                sessionKey = activeAccountSessionKey.orEmpty(),
                                 modifier = Modifier.fillMaxSize(),
                                 onConversationVisibilityChanged = { messengerConversationOpen = it }
                             )
